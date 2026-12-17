@@ -41,7 +41,8 @@ git commit -m "short imperative title" -m "description when needed"
 | File | Role |
 |------|------|
 | `index.html` | DOM structure + all embedded CSS |
-| `app.js` | Sensor logic, state, measurement flow, UI updates |
+| `app.js` | State, measurement strategies, UI updates (sensor via `Inclinometro`) |
+| `lib/inclinometro.js` | Sensor acquisition (permission, `deviceorientation`/`devicemotion`, emulator fallback) and angle geometry. UI-free global `Inclinometro` — **shared**: Escaleras copies it at build time from the hub (`physiq/motion/lib/inclinometro.js`) |
 | `lib/regions.js` | Static REGIONS config — all 8 regions, movements, bilateral/mode/axis/ref/instruction |
 | `lib/session.js` | Shared IDB session helpers (`openSessionDB`, `readSession`, `writeSession`, `updateSession`, `clearSession`) |
 | `favicon.svg` | Protractor/angle icon |
@@ -58,6 +59,10 @@ Identical to `physiq-assessment` and `physiq-report`:
 - **Bottom sheet:** Fixed overlay, `transform: translateY(100%) → translateY(0)` transition
 
 ## Sensor Architecture
+
+Sensor acquisition and the pure geometry helpers (`foldAngle`, `angularDiff`, `segmentInclination`, `verticalInclination`, `signedVerticalInclination`, `angleFromRef`, `complementaryStep`) live in `lib/inclinometro.js`. `app.js` aliases `sensor`/`grav` to `Inclinometro.sensor`/`Inclinometro.grav` (same live objects) and receives `handleOrientation(e)` / `handleMotion(e, gTotal)` callbacks *after* the module has updated them; tilt validation and the complementary-filter state (`cfAngle`, `cfLastTime`) stay in `app.js` because they depend on the active movement.
+
+**Shared module rules:** keep `lib/inclinometro.js` free of DOM/UI and of app state, and keep its public API stable — Escaleras depends on it. `deploy-to-hub.yml` copies it to `physiq/motion/lib/`; if you rename or move it, update the workflow and tell Escaleras.
 
 Uses `DeviceOrientationEvent` + `DeviceMotionEvent`. Raw gravity vector (`grav.x/y/z`) comes from `accelerationIncludingGravity`; `sensor.beta` and `sensor.gamma` are **derived from the gravity vector** (not taken directly from `e.beta`/`e.gamma`). `sensor.alpha` is the raw compass heading from `DeviceOrientationEvent`.
 
