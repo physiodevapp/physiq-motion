@@ -30,6 +30,7 @@ jobs:
           cp icons/icon-192.png icons/icon-512.png physiq-hub/motion/icons/
           cp lib/session.js physiq-hub/motion/lib/
           cp lib/regions.js physiq-hub/motion/lib/
+          cp lib/inclinometro.js physiq-hub/motion/lib/
 
       - name: Commit and push
         working-directory: physiq-hub

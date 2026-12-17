@@ -1,10 +1,13 @@
 'use strict';
 
-const CACHE = 'physiq-motion-v3';
+const CACHE = 'physiq-motion-v4';
 const ASSETS = [
   './',
   './index.html',
   './app.js',
+  './lib/session.js',
+  './lib/regions.js',
+  './lib/inclinometro.js',
   './style.css',
   './favicon.svg',
   './manifest.json'

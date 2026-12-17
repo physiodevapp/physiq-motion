@@ -245,8 +245,10 @@ const state = {
 };
 
 // Lecturas crudas del sensor
-const sensor = { alpha: 0, beta: 0, gamma: 0 };
-const grav   = { x: 0, y: 0, z: 0 };
+// Sensor acquisition and angle geometry live in lib/inclinometro.js (shared with Escaleras).
+const sensor = Inclinometro.sensor;
+const grav   = Inclinometro.grav;
+const { foldAngle, angularDiff, segmentInclination, verticalInclination, signedVerticalInclination } = Inclinometro;
 let _popstateLock = false;
 let _gridInstant  = false;
 function _pushState(state) {
@@ -254,7 +256,6 @@ function _pushState(state) {
 }
 let sensorStarted = false;
 let sensorSeen    = false;
-let motionSeen    = false;
 let tiltInvalid   = false;
 let lastDisplayUpdate = 0;
 
@@ -363,15 +364,12 @@ window.addEventListener('popstate', (e) => {
 
 // ── Sensor ────────────────────────────────────────────────────────────────
 function initSensor() {
-  if (!window.DeviceOrientationEvent) {
+  if (!Inclinometro.supported()) {
     setSensorBadge('error');
     document.getElementById('noSensorBanner').style.display = 'block';
     return;
   }
-  const needsPermission =
-    typeof DeviceOrientationEvent?.requestPermission === 'function' ||
-    typeof DeviceMotionEvent?.requestPermission     === 'function';
-  if (needsPermission) {
+  if (Inclinometro.needsPermission()) {
     setSensorBadge('pending');
     document.getElementById('permissionCard').style.display = 'block';
   } else {
@@ -380,70 +378,37 @@ function initSensor() {
 }
 
 async function requestPermission() {
-  try {
-    const requests = [];
-    if (typeof DeviceOrientationEvent?.requestPermission === 'function')
-      requests.push(DeviceOrientationEvent.requestPermission());
-    if (typeof DeviceMotionEvent?.requestPermission === 'function')
-      requests.push(DeviceMotionEvent.requestPermission());
-    const results = await Promise.all(requests);
-    if (results.some(r => r !== 'granted')) {
-      setSensorBadge('error');
-      return;
-    }
-    document.getElementById('permissionCard').style.display = 'none';
-    attachSensor();
-  } catch {
-    attachSensor();
+  const granted = await Inclinometro.requestPermission();
+  if (!granted) {
+    setSensorBadge('error');
+    return;
   }
+  document.getElementById('permissionCard').style.display = 'none';
+  attachSensor();
 }
 
 function attachSensor() {
   if (sensorStarted) return;
   sensorStarted = true;
   setSensorBadge('pending');
-  window.addEventListener('deviceorientation', handleOrientation, true);
-  window.addEventListener('devicemotion',      handleMotion,      true);
+  Inclinometro.start({ onOrientation: handleOrientation, onMotion: handleMotion });
 }
 
+// Called by Inclinometro after it has updated sensor.alpha (and, without devicemotion, grav/beta/gamma).
 function handleOrientation(e) {
-  if (e.alpha === null) return;
-  sensor.alpha = e.alpha;
-  // Emulator fallback: derive gravity vector and cfAngle from Euler angles when devicemotion never fires
-  if (!motionSeen && e.beta !== null && e.gamma !== null) {
-    const bRad = e.beta  * Math.PI / 180;
-    const gRad = e.gamma * Math.PI / 180;
-    const g    = 9.81;
-    grav.x = g * Math.cos(bRad) * Math.sin(gRad);
-    grav.y = -g * Math.sin(bRad);
-    grav.z = -g * Math.cos(bRad) * Math.cos(gRad);
-    sensor.beta  = Math.atan2(grav.z, -grav.y) * 180 / Math.PI;
-    sensor.gamma = Math.atan2(grav.x, -grav.y) * 180 / Math.PI;
-    const gTotal = Math.sqrt(grav.x**2 + grav.y**2 + grav.z**2);
+  // Emulator fallback: without devicemotion, cfAngle comes straight from the Euler-derived gravity
+  if (!Inclinometro.motionSeen() && e.beta !== null && e.gamma !== null) {
     const { gravRef } = state.active;
-    if (gravRef && gTotal > 0.1) {
-      const gn  = { x: grav.x/gTotal, y: grav.y/gTotal, z: grav.z/gTotal };
-      const dot = Math.max(-1, Math.min(1, gn.x*gravRef.x + gn.y*gravRef.y + gn.z*gravRef.z));
-      cfAngle = Math.acos(dot) * 180 / Math.PI;
-    }
+    if (gravRef && Inclinometro.gTotal() > 0.1) cfAngle = Inclinometro.angleFromRef(gravRef);
   }
   if (!sensorSeen) { sensorSeen = true; setSensorBadge('active'); }
   updateLiveAngle();
 }
 
-function handleMotion(e) {
-  const g = e.accelerationIncludingGravity;
+// Called by Inclinometro after it has updated grav and the derived beta/gamma.
+function handleMotion(e, gTotal) {
   const r = e.rotationRate;
   const now = e.timeStamp;
-  if (!g || g.x === null) return;
-  motionSeen = true;
-  grav.x = g.x; grav.y = g.y; grav.z = g.z;
-
-  const gTotal = Math.sqrt(grav.x**2 + grav.y**2 + grav.z**2);
-  if (gTotal > 0.5) {
-    sensor.beta  = Math.atan2(grav.z, -grav.y) * 180 / Math.PI;
-    sensor.gamma = Math.atan2(grav.x, -grav.y) * 180 / Math.PI;
-  }
 
   if (!sensorSeen) { sensorSeen = true; setSensorBadge('active'); }
 
@@ -467,11 +432,7 @@ function handleMotion(e) {
         const dt = (now - cfLastTime) / 1000;
         if (dt > 0 && dt < 0.5) {
           if (axis === 'gravity' && gravRef && gTotal > 0.1) {
-            const gn  = { x: grav.x/gTotal, y: grav.y/gTotal, z: grav.z/gTotal };
-            const dot = Math.max(-1, Math.min(1, gn.x*gravRef.x + gn.y*gravRef.y + gn.z*gravRef.z));
-            const accelAngleDeg = Math.acos(dot) * 180 / Math.PI;
-            const confidence    = 1 - Math.min(1, Math.abs(gTotal - 9.81) / 5);
-            cfAngle = confidence * accelAngleDeg + (1 - confidence) * (cfAngle + (r.alpha || 0) * dt);
+            cfAngle = Inclinometro.complementaryStep(cfAngle, Inclinometro.angleFromRef(gravRef), gTotal, r.alpha, dt);
           }
         }
       }
@@ -1037,44 +998,7 @@ function updateLiveAngle() {
   }
 }
 
-function foldAngle(deg) {
-  const a = Math.abs(deg) % 360;
-  return a > 180 ? 360 - a : a;
-}
-
-// Diferencia angular con manejo de wrap-around (alpha: 0–360°, beta: ±180°)
-function angularDiff(a, b) {
-  let d = a - b;
-  while (d >  180) d -= 360;
-  while (d < -180) d += 360;
-  return d;
-}
-
 // ── Mediciones de dos segmentos y PKB ────────────────────────────────────
-
-// Inclinación del segmento respecto a la horizontal absoluta (teléfono plano, pantalla arriba).
-// atan2(grav.y, grav.z): positivo cuando el extremo superior (top) se despega,
-// negativo cuando lo hace el inferior. Rango ±180°; discontinuidad en ±180° (pantalla abajo).
-function segmentInclination() {
-  const gTotal = Math.sqrt(grav.x**2 + grav.y**2 + grav.z**2);
-  if (gTotal < 0.5) return 0;
-  return Math.atan2(grav.y, grav.z) * 180 / Math.PI;
-}
-
-// Inclinación del segmento respecto a la vertical absoluta (teléfono de canto en landscape, pantalla sagital).
-// acos(|grav.x| / gTotal): 0° cuando el eje corto del teléfono está vertical (landscape), aumenta al inclinar.
-function verticalInclination() {
-  const gTotal = Math.sqrt(grav.x**2 + grav.y**2 + grav.z**2);
-  if (gTotal < 0.5) return 0;
-  return Math.acos(Math.min(1, Math.abs(grav.x) / gTotal)) * 180 / Math.PI;
-}
-
-// Magnitud desde grav.x (0 deg cuando el telefono esta vertical en landscape); signo desde -grav.y (positivo = flexion, negativo = extension).
-function signedVerticalInclination() {
-  const gTotal = Math.sqrt(grav.x**2 + grav.y**2 + grav.z**2);
-  if (gTotal < 0.5) return 0;
-  return Math.acos(Math.min(1, Math.abs(grav.x) / gTotal)) * 180 / Math.PI * -Math.sign(grav.y);
-}
 
 function captureSegment1() {
   const def      = REGIONS[state.regionId].movements[state.active.movementId];
